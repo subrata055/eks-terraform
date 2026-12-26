@@ -1,149 +1,58 @@
-# EKS Terraform Configuration
+# Amazon EKS with Terraform · Networking, Spot workers and NGINX
 
-This Terraform configuration creates an Amazon EKS cluster with the following specifications:
+This lab provisions an EKS cluster, a managed Spot node group and a two-replica NGINX deployment. Follow a request through the stack, then inspect what happens if Spot capacity disappears.
 
-## Infrastructure Components
-
-- **EKS Cluster**: `test_eks_cluster` running Kubernetes version 1.30
-- **VPC**: Custom VPC named `test_vpc` with public and private subnets
-- **Node Group**: `node_group_1` with 2 t2.medium spot instances
-- **Add-ons**: VPC-CNI, kube-proxy, and CoreDNS
-- **Application**: Simple "Hello, Welcome to EKS" web page
-
-## Prerequisites
-
-1. **AWS CLI** configured with appropriate credentials
-2. **Terraform** installed (version >= 1.0)
-3. **kubectl** installed for cluster management
-4. **EC2 Key Pair** named `eks-terraform` (or update the variable)
-
-## File Structure
-
-```
-├── main.tf              # Main configuration and common tags
-├── provider.tf          # Provider configurations
-├── variables.tf         # Variable definitions
-├── vpc.tf              # VPC, subnets, and networking
-├── eks.tf              # EKS cluster and node group
-├── k8s-deployment.tf   # Kubernetes resources
-├── outputs.tf          # Output values
-├── terraform.tfvars    # Variable values
-└── README.md           # This file
+```mermaid
+flowchart LR
+  U[HTTP client] --> LB[LoadBalancer Service on port 80]
+  LB --> P[NGINX pods in hello-app]
+  P --- W[Spot workers in private subnets]
+  W --> NAT[NAT gateways] --> IGW[Internet gateway]
+  CP[EKS control plane] --- W
 ```
 
-## Deployment Steps
+| Read | Design choice |
+| --- | --- |
+| [Network](vpc.tf) | Two public and two private subnets with separate NAT gateways for outbound access. NAT gateways add cost even when the application is idle. |
+| [Cluster](eks.tf) | Separate IAM roles, managed workers and VPC CNI, CoreDNS and kube-proxy add-ons. A single Spot instance type limits capacity options. |
+| [Providers](provider.tf) | Kubernetes authentication depends on the cluster endpoint and token. Keep the cluster reachable until workload cleanup finishes. |
+| [Workload](k8s-deployment.tf) | A ConfigMap supplies HTML to NGINX. A LoadBalancer Service routes traffic to the pods. |
+| [Outputs](outputs.tf) | Cluster, subnet and node group identifiers for verification. |
 
-### 1. Initialize Terraform
-```bash
-terraform init
-```
+## Review without deploying
 
-### 2. Review the Plan
-```bash
-terraform plan
-```
-
-### 3. Apply the Configuration
-```bash
-terraform apply
-```
-
-### 4. Configure kubectl
-After successful deployment, configure kubectl to connect to your cluster:
-```bash
-aws eks update-kubeconfig --region us-east-1 --name test_eks_cluster
-```
-
-### 5. Verify the Deployment
-Check if nodes are ready:
-```bash
-kubectl get nodes
-```
-
-Check the application:
-```bash
-kubectl get pods -n hello-app
-kubectl get svc -n hello-app
-```
-
-## Accessing the Application
-
-The application is deployed as a LoadBalancer service. After deployment, you can find the URL in the Terraform output:
+Install Terraform and run from the repository root. Initialization downloads providers. These commands do not provision AWS resources.
 
 ```bash
-terraform output application_url
+terraform fmt -check -diff
+terraform init -backend=false
+terraform validate
 ```
 
-Visit the URL to see the "Hello, Welcome to EKS" page.
+## Before planning a sandbox deployment
 
-## Key Features
+- Review [inputs](variables.tf) and [example values](terraform.tfvars). The sample specifies Kubernetes 1.30 and t2.medium. Choose an available EKS version and compatible Spot capacity for the target region. The HTML page contains static example text. Use the EKS API to check actual versions.
+- Review public API access and node SSH settings. Restrict access to trusted networks and remove unnecessary remote access. The key pair input expects an EC2 key pair name.
+- The desired node count is two with bounds of one to three. Bounds alone do not install a cluster autoscaler. For an interruption-sensitive workload, evaluate diversified capacity and an on-demand baseline.
+- Use an isolated AWS account, protected state and a reviewed plan. Budget for the control plane, EC2, NAT gateways, load balancer and storage. Do not commit credentials, plans or state.
 
-- **Spot Instances**: Cost-effective t2.medium spot instances
-- **High Availability**: Resources distributed across multiple AZs
-- **Security**: Proper security groups and IAM roles
-- **Monitoring**: EKS add-ons for networking and DNS
-- **Scalability**: Auto-scaling node group configuration
+## Check a running lab
 
-## Customization
-
-You can customize the deployment by modifying `terraform.tfvars`:
-
-```hcl
-aws_region         = "us-east-1"
-cluster_name       = "test_eks_cluster"
-vpc_name          = "test_vpc"
-kubernetes_version = "1.30"
-node_group_name   = "node_group_1"
-key_pair_name     = "eks-terraform"
-instance_type     = "t2.medium"
-desired_capacity  = 2
-max_capacity      = 3
-min_capacity      = 1
-```
-
-## Important Notes
-
-1. **Key Pair**: Ensure the EC2 key pair `eks-terraform.pem` exists in your AWS account
-2. **Spot Instances**: Using spot instances for cost optimization
-3. **Load Balancer**: The service creates an AWS ELB, which incurs additional costs
-4. **Clean Up**: Don't forget to run `terraform destroy` when done to avoid charges
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Key Pair Not Found**: Ensure the key pair exists in the specified region
-2. **Insufficient Permissions**: Verify AWS credentials have necessary permissions
-3. **Resource Limits**: Check AWS service limits for your account
-4. **Network Issues**: Ensure VPC and subnet configurations are correct
-
-### Useful Commands
+After verifying the intended AWS identity and Kubernetes context, inspect the rollout and routing.
 
 ```bash
-# Check cluster status
-aws eks describe-cluster --name test_eks_cluster
-
-# View cluster nodes
+kubectl config current-context
 kubectl get nodes -o wide
-
-# Check pod logs
-kubectl logs -n hello-app deployment/hello-app
-
-# Scale the deployment
-kubectl scale deployment hello-app --replicas=3 -n hello-app
+kubectl -n hello-app rollout status deployment/hello-app --timeout=90s
+kubectl -n hello-app get pods -o wide
+kubectl -n hello-app get svc hello-app-service
+kubectl -n hello-app get endpointslices -l kubernetes.io/service-name=hello-app-service
 ```
 
-## Clean Up
+If pods remain Pending, inspect scheduling events and node group capacity. If pods are Ready but HTTP requests fail, check Service endpoints before investigating load balancer health and network rules.
 
-To destroy all resources:
+## Cleanup
 
-```bash
-terraform destroy
-```
+Review `terraform plan -destroy` against the correct workspace. When retiring the sandbox, remove the workload and load balancer before the cluster and VPC. Confirm that load balancers, NAT gateways and chargeable addresses are gone.
 
-**Warning**: This will delete all resources including the EKS cluster and VPC. Make sure to backup any important data before destroying.
-
-## Cost Considerations
-
-- EKS cluster: ~$0.10 per hour
-- EC2 spot instances: Varies
+[Professional EKS migration case study](https://portfoliosubratasikdar.vercel.app/recruiter/?project=eks-migration) · [GitOps demo](https://github.com/subrata055/Production-Grade_GitOps-Driven_Microservices)
