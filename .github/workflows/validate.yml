@@ -1,0 +1,31 @@
+name: Validate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.12.2
+      - run: terraform fmt -check -recursive
+      - name: Validate locked providers and run mocked plans
+        run: |
+          for root in environments/dev environments/production workload; do
+            terraform -chdir="$root" init -backend=false -lockfile=readonly
+            terraform -chdir="$root" validate
+            if [ -d "$root/tests" ]; then terraform -chdir="$root" test; fi
+          done
+      - name: Install Trivy
+        run: |
+          file=trivy_0.69.3_Linux-64bit.tar.gz
+          url=https://github.com/aquasecurity/trivy/releases/download/v0.69.3
+          curl -fsSL "$url/$file" -o "$RUNNER_TEMP/$file"
+          cd "$RUNNER_TEMP"
+          curl -fsSL "$url/trivy_0.69.3_checksums.txt" | grep "  $file$" | sha256sum -c -
+          tar -xzf "$file" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: trivy config --severity HIGH,CRITICAL --exit-code 1 .

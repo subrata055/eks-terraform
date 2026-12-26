@@ -1,58 +1,38 @@
-# Amazon EKS with Terraform · Networking, Spot workers and NGINX
+# Amazon EKS with Terraform
 
-This lab provisions an EKS cluster, a managed Spot node group and a two-replica NGINX deployment. Follow a request through the stack, then inspect what happens if Spot capacity disappears.
+Two independent example roots provision EKS 1.35. Neither connects to a live account in CI. Start with [dev](environments/dev/main.tf) for two Spot workers or compare [production](environments/production/main.tf) for three on-demand workers. Production is an example capacity profile, not an audited production deployment.
 
 ```mermaid
 flowchart LR
-  U[HTTP client] --> LB[LoadBalancer Service on port 80]
-  LB --> P[NGINX pods in hello-app]
-  P --- W[Spot workers in private subnets]
-  W --> NAT[NAT gateways] --> IGW[Internet gateway]
-  CP[EKS control plane] --- W
+  Internet --> LB[Optional load balancer] --> Pods[NGINX replicas]
+  Pods --- Nodes[Managed nodes in two private subnets]
+  Nodes --> NAT[Per-AZ NAT] --> Internet
+  Nodes --> EKS[Private EKS endpoint] --> KMS[Secrets encryption]
 ```
 
-| Read | Design choice |
-| --- | --- |
-| [Network](vpc.tf) | Two public and two private subnets with separate NAT gateways for outbound access. NAT gateways add cost even when the application is idle. |
-| [Cluster](eks.tf) | Separate IAM roles, managed workers and VPC CNI, CoreDNS and kube-proxy add-ons. A single Spot instance type limits capacity options. |
-| [Providers](provider.tf) | Kubernetes authentication depends on the cluster endpoint and token. Keep the cluster reachable until workload cleanup finishes. |
-| [Workload](k8s-deployment.tf) | A ConfigMap supplies HTML to NGINX. A LoadBalancer Service routes traffic to the pods. |
-| [Outputs](outputs.tf) | Cluster, subnet and node group identifiers for verification. |
+[Network](modules/vpc/main.tf) creates a VPC and four subnets. [IAM](modules/iam/main.tf) separates cluster and worker roles. [EKS](modules/eks/main.tf) enables control plane logs, KMS rotation and private API access. [Workers](modules/node-groups/main.tf) use AL2023 and three similar instance families. No node SSH key is configured. Node count bounds alone do not install an autoscaler.
 
-## Review without deploying
+## Validate without AWS
 
-Install Terraform and run from the repository root. Initialization downloads providers. These commands do not provision AWS resources.
+Use Terraform 1.12.2 and Trivy. Provider downloads require internet. The test provider is mocked.
 
 ```bash
-terraform fmt -check -diff
-terraform init -backend=false
-terraform validate
+terraform fmt -check -recursive
+for root in environments/dev environments/production workload; do
+  terraform -chdir="$root" init -backend=false -lockfile=readonly
+  terraform -chdir="$root" validate
+  if [ -d "$root/tests" ]; then terraform -chdir="$root" test; fi
+done
+trivy config --severity HIGH,CRITICAL --exit-code 1 .
 ```
 
-## Before planning a sandbox deployment
+## Sandbox runbook
 
-- Review [inputs](variables.tf) and [example values](terraform.tfvars). The sample specifies Kubernetes 1.30 and t2.medium. Choose an available EKS version and compatible Spot capacity for the target region. The HTML page contains static example text. Use the EKS API to check actual versions.
-- Review public API access and node SSH settings. Restrict access to trusted networks and remove unnecessary remote access. The key pair input expects an EC2 key pair name.
-- The desired node count is two with bounds of one to three. Bounds alone do not install a cluster autoscaler. For an interruption-sensitive workload, evaluate diversified capacity and an on-demand baseline.
-- Use an isolated AWS account, protected state and a reviewed plan. Budget for the control plane, EC2, NAT gateways, load balancer and storage. Do not commit credentials, plans or state.
+1. These are new roots with new state addresses. Never apply them against an existing lab without first planning a state migration and reviewing replacements. Use separate accounts or isolated networks for each example. The sample CIDRs overlap.
+2. For shared state copy the selected root's backend.tf.example to backend.tf, set a private versioned S3 bucket and its region, and grant scoped state and lockfile access. Keep the per-environment keys distinct. Run terraform init with backend enabled. Never commit state or credentials.
+3. Verify your account, EKS version availability, quotas and IAM permissions including KMS grants. Review terraform plan in the selected root. The cluster, EC2, NAT, EBS, CloudWatch, KMS, addresses and any load balancer can incur charges.
+4. For the [optional workload](workload/main.tf), configure kubeconfig from a host with private connectivity and cluster permissions. Check the context and a compatible load balancer controller before planning in workload with an explicit context variable. The NGINX page contains illustrative text.
+5. Check rollout and service endpoints in hello-app. For Pending pods check node capacity and scheduling events. For missing endpoints compare selectors, readiness and target ports.
+6. Review destroy plans. Retire the workload first, verify load balancer removal, then retire the infrastructure. Check residual logs, addresses, volumes and scheduled KMS deletion.
 
-## Check a running lab
-
-After verifying the intended AWS identity and Kubernetes context, inspect the rollout and routing.
-
-```bash
-kubectl config current-context
-kubectl get nodes -o wide
-kubectl -n hello-app rollout status deployment/hello-app --timeout=90s
-kubectl -n hello-app get pods -o wide
-kubectl -n hello-app get svc hello-app-service
-kubectl -n hello-app get endpointslices -l kubernetes.io/service-name=hello-app-service
-```
-
-If pods remain Pending, inspect scheduling events and node group capacity. If pods are Ready but HTTP requests fail, check Service endpoints before investigating load balancer health and network rules.
-
-## Cleanup
-
-Review `terraform plan -destroy` against the correct workspace. When retiring the sandbox, remove the workload and load balancer before the cluster and VPC. Confirm that load balancers, NAT gateways and chargeable addresses are gone.
-
-[Professional EKS migration case study](https://portfoliosubratasikdar.vercel.app/recruiter/?project=eks-migration) · [GitOps demo](https://github.com/subrata055/Production-Grade_GitOps-Driven_Microservices)
+[Version lifecycle](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html) · [S3 locking](https://developer.hashicorp.com/terraform/language/backend/s3) · [Professional migration](https://portfoliosubratasikdar.vercel.app/recruiter/?project=eks-migration)

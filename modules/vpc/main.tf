@@ -1,3 +1,6 @@
+variable "cluster_name" { type = string }
+variable "vpc_name" { type = string }
+
 # Data source for availability zones
 data "aws_availability_zones" "available" {
   state = "available"
@@ -10,7 +13,7 @@ resource "aws_vpc" "test_vpc" {
   enable_dns_support   = true
 
   tags = {
-    Name = var.vpc_name
+    Name                                        = var.vpc_name
     "kubernetes.io/cluster/${var.cluster_name}" = "shared"
   }
 }
@@ -31,12 +34,12 @@ resource "aws_subnet" "public_subnet" {
   vpc_id                  = aws_vpc.test_vpc.id
   cidr_block              = "10.0.${count.index + 1}.0/24"
   availability_zone       = data.aws_availability_zones.available.names[count.index]
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = false
 
   tags = {
-    Name = "${var.vpc_name}-public-subnet-${count.index + 1}"
+    Name                                        = "${var.vpc_name}-public-subnet-${count.index + 1}"
     "kubernetes.io/cluster/${var.cluster_name}" = "shared"
-    "kubernetes.io/role/elb" = "1"
+    "kubernetes.io/role/elb"                    = "1"
   }
 }
 
@@ -49,9 +52,9 @@ resource "aws_subnet" "private_subnet" {
   availability_zone = data.aws_availability_zones.available.names[count.index]
 
   tags = {
-    Name = "${var.vpc_name}-private-subnet-${count.index + 1}"
+    Name                                        = "${var.vpc_name}-private-subnet-${count.index + 1}"
     "kubernetes.io/cluster/${var.cluster_name}" = "shared"
-    "kubernetes.io/role/internal-elb" = "1"
+    "kubernetes.io/role/internal-elb"           = "1"
   }
 }
 
@@ -59,7 +62,7 @@ resource "aws_subnet" "private_subnet" {
 resource "aws_eip" "nat_eip" {
   count = 2
 
-  domain = "vpc"
+  domain     = "vpc"
   depends_on = [aws_internet_gateway.test_igw]
 
   tags = {
@@ -127,66 +130,6 @@ resource "aws_route_table_association" "private_subnet_association" {
   route_table_id = aws_route_table.private_rt[count.index].id
 }
 
-# Security Group for EKS Control Plane
-resource "aws_security_group" "eks_control_plane_sg" {
-  name        = "${var.cluster_name}-control-plane-sg"
-  description = "Security group for EKS control plane"
-  vpc_id      = aws_vpc.test_vpc.id
 
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = {
-    Name = "${var.cluster_name}-control-plane-sg"
-  }
-}
-
-# Security Group for EKS Worker Nodes
-resource "aws_security_group" "eks_worker_nodes_sg" {
-  name        = "${var.cluster_name}-worker-nodes-sg"
-  description = "Security group for EKS worker nodes"
-  vpc_id      = aws_vpc.test_vpc.id
-
-  ingress {
-    from_port   = 0
-    to_port     = 65535
-    protocol    = "tcp"
-    self        = true
-  }
-
-  ingress {
-    from_port       = 1025
-    to_port         = 65535
-    protocol        = "tcp"
-    security_groups = [aws_security_group.eks_control_plane_sg.id]
-  }
-
-  ingress {
-    from_port       = 443
-    to_port         = 443
-    protocol        = "tcp"
-    security_groups = [aws_security_group.eks_control_plane_sg.id]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = {
-    Name = "${var.cluster_name}-worker-nodes-sg"
-  }
-}
+output "id" { value = aws_vpc.test_vpc.id }
+output "private" { value = aws_subnet.private_subnet[*].id }

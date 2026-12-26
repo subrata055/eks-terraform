@@ -1,9 +1,22 @@
+terraform {
+  required_providers {
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = "~> 2.35"
+    }
+  }
+}
+variable "context" { type = string }
+provider "kubernetes" {
+  config_path    = pathexpand("~/.kube/config")
+  config_context = var.context
+}
 # Kubernetes namespace
 resource "kubernetes_namespace" "app_namespace" {
   metadata {
     name = "hello-app"
   }
-  depends_on = [aws_eks_node_group.node_group_1]
+
 }
 
 # ConfigMap for HTML content
@@ -62,10 +75,10 @@ resource "kubernetes_config_map" "html_config" {
               <h1>Hello, Welcome to EKS!</h1>
               <p>🚀 Your EKS cluster is running successfully!</p>
               <div class="info">
-                  <p><strong>Cluster:</strong> test_eks_cluster</p>
-                  <p><strong>Kubernetes Version:</strong> 1.30</p>
-                  <p><strong>Node Group:</strong> node_group_1</p>
-                  <p><strong>Instance Type:</strong> t2.medium (Spot)</p>
+                  <p><strong>Cluster:</strong> ${var.context}</p>
+                  <p><strong>Kubernetes Version:</strong> 1.35</p>
+                  <p><strong>Node Group:</strong> workers</p>
+                  <p><strong>Instance Type:</strong> Managed EC2 nodes</p>
               </div>
           </div>
       </body>
@@ -73,7 +86,7 @@ resource "kubernetes_config_map" "html_config" {
     EOT
   }
 
-  depends_on = [aws_eks_node_group.node_group_1]
+
 }
 
 # Deployment for the web application
@@ -105,7 +118,7 @@ resource "kubernetes_deployment" "hello_app" {
       spec {
         container {
           name  = "nginx"
-          image = "nginx:alpine"
+          image = "nginx:1.28-alpine"
           port {
             container_port = 80
           }
